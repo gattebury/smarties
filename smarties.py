@@ -35,9 +35,10 @@ class DriveInfo:
     power_on_hours: Optional[int] = None
     reallocated_sectors: Optional[int] = None  # ATA only
     pending_sectors: Optional[int] = None       # ATA only
-    uncorrectable: Optional[int] = None         # ATA only
+    uncorrectable: Optional[int] = None         # ATA/SAS
     media_errors: Optional[int] = None          # NVMe only
     percent_used: Optional[int] = None          # NVMe wear
+    grown_defects: Optional[int] = None         # SAS only
     error: Optional[str] = None
 
 
@@ -162,6 +163,73 @@ def parse_nvme(info: DriveInfo, stdout: str) -> None:
                 info.percent_used = int(m.group(1))
 
 
+def parse_sas(info: DriveInfo, stdout: str) -> None:
+    """Extract fields from SAS/SCSI smartctl output."""
+    info.drive_type = "SAS"
+    vendor = ""
+    product = ""
+    found_error_table = False
+    total_uncorrected = 0
+
+    for line in stdout.splitlines():
+        if line.startswith("Vendor:"):
+            vendor = line.split(":", 1)[1].strip()
+
+        if line.startswith("Product:"):
+            product = line.split(":", 1)[1].strip()
+
+        if line.startswith("Serial number:"):
+            info.serial = line.split(":", 1)[1].strip()
+
+        if line.startswith("User Capacity:"):
+            m = re.search(r"\[(.+?)\]", line)
+            if m:
+                info.capacity = m.group(1)
+
+        if line.startswith("Rotation Rate:"):
+            val = line.split(":", 1)[1].strip().lower()
+            if "solid" in val:
+                info.drive_type = "SAS SSD"
+            # else stays "SAS" (rotational)
+
+        if line.startswith("SMART Health Status:"):
+            status = line.split(":", 1)[1].strip().upper()
+            info.health = "PASSED" if status == "OK" else "FAILED"
+
+        if line.startswith("Current Drive Temperature:"):
+            m = re.search(r"(\d+)\s*C", line)
+            if m:
+                info.temp_c = int(m.group(1))
+
+        if line.startswith("Accumulated power on time, hours:minutes"):
+            m = re.search(r"(\d+):\d+", line)
+            if m:
+                info.power_on_hours = int(m.group(1))
+
+        if line.startswith("Elements in grown defect list:"):
+            m = re.search(r"(\d+)", line)
+            if m:
+                info.grown_defects = int(m.group(1))
+
+        # Error counter table: last column is total uncorrected errors
+        # e.g. "read:   0   1616   0   1616   28453418   1055548.159   3"
+        m = re.match(
+            r"\s*(?:read|write|verify):\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+[\d.]+\s+(\d+)",
+            line,
+        )
+        if m:
+            found_error_table = True
+            total_uncorrected += int(m.group(1))
+
+    if vendor and product:
+        info.model = "{} {}".format(vendor, product)
+    elif product:
+        info.model = product
+
+    if found_error_table:
+        info.uncorrectable = total_uncorrected
+
+
 def query_drive(device: str) -> DriveInfo:
     info = DriveInfo(device=device)
 
@@ -176,11 +244,15 @@ def query_drive(device: str) -> DriveInfo:
         info.error = stderr.strip().splitlines()[0] if stderr.strip() else "Error"
         return info
 
-    # Detect protocol
+    # Detect protocol — NVMe, SAS/SCSI, or ATA
     is_nvme = "NVMe" in stdout or "--device=nvme" in stderr
+    # SAS uses "SMART Health Status:" while ATA uses "SMART overall-health"
+    is_sas = "SMART Health Status:" in stdout
 
     if is_nvme:
         parse_nvme(info, stdout)
+    elif is_sas:
+        parse_sas(info, stdout)
     else:
         parse_ata(info, stdout)
 
@@ -217,7 +289,7 @@ def hours_fmt(hours: Optional[int]) -> str:
 
 
 def type_color(drive_type: str) -> str:
-    colors = {"HDD": CYAN, "SSD": WHITE, "NVMe": BOLD}
+    colors = {"HDD": CYAN, "SSD": WHITE, "NVMe": BOLD, "SAS": CYAN, "SAS SSD": WHITE}
     c = colors.get(drive_type, "")
     return f"{c}{drive_type}{RESET}"
 
@@ -257,6 +329,9 @@ def format_row(info: DriveInfo, col_widths: dict) -> str:
     if info.percent_used is not None:
         color = RED if info.percent_used >= 90 else (YELLOW if info.percent_used >= 70 else DIM)
         extras.append(f"Wear:{color}{info.percent_used}%{RESET}")
+    if info.grown_defects is not None:
+        color = RED if info.grown_defects > 0 else DIM
+        extras.append(f"Grown:{color}{info.grown_defects}{RESET}")
 
     extra_str = "  ".join(extras) if extras else f"{DIM}-{RESET}"
 
