@@ -439,7 +439,20 @@ def main() -> None:
     if not quiet:
         print(f"{DIM}Found {len(devices)} device(s). Querying SMART data...{RESET}\n", flush=True)
 
-    drives = [d for d in (query_drive(name, args) for name, args in devices) if d is not None]
+    raw_drives = [d for d in (query_drive(name, args) for name, args in devices) if d is not None]
+
+    # Deduplicate by serial number: keep the first occurrence of each serial,
+    # skip subsequent entries with the same serial (e.g. /dev/sda and
+    # /dev/bus/0 -d megaraid,N pointing at the same physical drive).
+    seen_serials = set()  # type: set
+    drives = []
+    for d in raw_drives:
+        key = d.serial if d.serial and d.serial != "N/A" else None
+        if key is not None and key in seen_serials:
+            continue
+        if key is not None:
+            seen_serials.add(key)
+        drives.append(d)
 
     widths = compute_widths(drives)
     if not quiet:
