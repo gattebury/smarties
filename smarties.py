@@ -39,6 +39,8 @@ class DriveInfo:
     media_errors: Optional[int] = None          # NVMe only
     percent_used: Optional[int] = None          # NVMe wear
     grown_defects: Optional[int] = None         # SAS only
+    ssd_life_remaining: Optional[int] = None    # ATA SSD: Percent_Life_Remaining (raw value = %)
+    media_wearout: Optional[int] = None         # ATA SSD: Media_Wearout_Indicator (normalized 0-100)
     error: Optional[str] = None
 
 
@@ -121,7 +123,10 @@ def parse_ata(info: DriveInfo, stdout: str) -> None:
         # SMART attribute table columns:
         # ID  NAME  FLAG  VALUE  WORST  THRESH  TYPE  UPDATED  WHEN_FAILED  RAW_VALUE
         # The WHEN_FAILED column ("-" when no failure) must be consumed before RAW_VALUE.
-        _ATTR = r"\s*\d+\s+{name}\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+\S+\s+{raw}"
+        _ATTR     = r"\s*\d+\s+{name}\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+\S+\s+{raw}"
+        # Variant that captures the normalized VALUE column (col 4) instead of RAW_VALUE.
+        # Useful when the raw value is a large opaque counter (e.g. Media_Wearout_Indicator).
+        _ATTR_VAL = r"\s*\d+\s+{name}\s+\S+\s+(\d+)\s+\d+\s+\d+\s+\S+\s+\S+\s+\S+\s+\d+"
 
         m = re.match(_ATTR.format(name="Temperature_Celsius", raw=r"(\d+)"), line)
         if m:
@@ -149,6 +154,18 @@ def parse_ata(info: DriveInfo, stdout: str) -> None:
         m = re.match(_ATTR.format(name="Offline_Uncorrectable", raw=r"(\d+)"), line)
         if m:
             info.uncorrectable = int(m.group(1))
+
+        # SSD wear / life attributes
+        # Percent_Life_Remaining: RAW_VALUE equals the life-remaining percentage directly.
+        m = re.match(_ATTR.format(name="Percent_Life_Remaining", raw=r"(\d+)"), line)
+        if m:
+            info.ssd_life_remaining = int(m.group(1))
+
+        # Media_Wearout_Indicator: RAW_VALUE is a large opaque counter; the normalized
+        # VALUE column (0-100, starts at 100 on a new drive) is the useful metric.
+        m = re.match(_ATTR_VAL.format(name="Media_Wearout_Indicator"), line)
+        if m:
+            info.media_wearout = int(m.group(1))
 
         # Airflow temp — last-resort fallback
         m = re.match(_ATTR.format(name="Airflow_Temperature_Cel", raw=r"(\d+)"), line)
@@ -362,6 +379,13 @@ def format_row(info: DriveInfo, col_widths: dict) -> str:
     if info.percent_used is not None:
         color = RED if info.percent_used >= 90 else (YELLOW if info.percent_used >= 70 else DIM)
         extras.append(f"Wear:{color}{info.percent_used}%{RESET}")
+    if info.ssd_life_remaining is not None:
+        color = RED if info.ssd_life_remaining <= 10 else (YELLOW if info.ssd_life_remaining <= 30 else DIM)
+        extras.append(f"Life:{color}{info.ssd_life_remaining}%{RESET}")
+    if info.media_wearout is not None:
+        # Normalized value: 100 = new, 0 = fully worn
+        color = RED if info.media_wearout <= 10 else (YELLOW if info.media_wearout <= 30 else DIM)
+        extras.append(f"Wearout:{color}{info.media_wearout}{RESET}")
     if info.grown_defects is not None:
         color = RED if info.grown_defects > 0 else DIM
         extras.append(f"Grown:{color}{info.grown_defects}{RESET}")
