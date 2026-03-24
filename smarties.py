@@ -5,7 +5,7 @@ smarties.py - Detect local drives and summarize SMART health status.
 Requires: smartmontools (smartctl), root/sudo privileges
 """
 
-import json
+import argparse
 import re
 import subprocess
 import sys
@@ -297,28 +297,50 @@ def compute_widths(drives: List[DriveInfo]) -> Dict[str, int]:
     }
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Detect local drives and summarize SMART health status."
+    )
+    parser.add_argument(
+        "-q", "--quiet",
+        action="store_true",
+        help="Suppress all output except drive data rows (no header, footer, or status messages).",
+    )
+    return parser.parse_args()
+
+
 def main() -> None:
+    args = parse_args()
+    quiet = args.quiet
+
     if not check_smartctl():
         print(f"{RED}Error:{RESET} 'smartctl' not found. Install smartmontools:", file=sys.stderr)
         print("  Debian/Ubuntu: sudo apt install smartmontools", file=sys.stderr)
         print("  RHEL/Fedora:   sudo dnf install smartmontools", file=sys.stderr)
         sys.exit(1)
 
-    print(f"{DIM}Scanning for drives...{RESET}", flush=True)
+    if not quiet:
+        print(f"{DIM}Scanning for drives...{RESET}", flush=True)
     devices = scan_drives()
 
     if not devices:
-        print(f"{YELLOW}No drives found.{RESET} Try running with sudo.")
+        if not quiet:
+            print(f"{YELLOW}No drives found.{RESET} Try running with sudo.")
         sys.exit(0)
 
-    print(f"{DIM}Found {len(devices)} device(s). Querying SMART data...{RESET}\n", flush=True)
+    if not quiet:
+        print(f"{DIM}Found {len(devices)} device(s). Querying SMART data...{RESET}\n", flush=True)
 
     drives = [query_drive(dev) for dev in devices]
 
     widths = compute_widths(drives)
-    print_header(widths)
+    if not quiet:
+        print_header(widths)
     for info in drives:
         print(format_row(info, widths))
+
+    if quiet:
+        return
 
     print()
 
