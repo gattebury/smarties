@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""
+smarties.py - Detect local drives and summarize SMART health status.
+
+Requires: smartmontools (smartctl), root/sudo privileges
+"""
+
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+
+RESET   = "\033[0m"
+BOLD    = "\033[1m"
+RED     = "\033[31m"
+GREEN   = "\033[32m"
+YELLOW  = "\033[33m"
+CYAN    = "\033[36m"
+WHITE   = "\033[37m"
+DIM     = "\033[2m"
+
+
+@dataclass
+class DriveInfo:
+    device: str
+    drive_type: str = "Unknown"   # HDD / SSD / NVMe
+    model: str = "Unknown"
+    serial: str = "N/A"
+    capacity: str = "N/A"
+    health: str = "UNKNOWN"
+    temp_c: Optional[int] = None
+    power_on_hours: Optional[int] = None
+    reallocated_sectors: Optional[int] = None  # ATA only
+    pending_sectors: Optional[int] = None       # ATA only
+    uncorrectable: Optional[int] = None         # ATA only
+    media_errors: Optional[int] = None          # NVMe only
+    percent_used: Optional[int] = None          # NVMe wear
+    error: Optional[str] = None
+
+
+def run(cmd: List[str]) -> Tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except FileNotFoundError as e:
+        return -1, "", str(e)
+
+
+def check_smartctl() -> bool:
+    rc, _, _ = run(["smartctl", "--version"])
+    return rc == 0
+
+
+def scan_drives() -> List[str]:
+    """Return device paths via `smartctl --scan`."""
+    rc, stdout, _ = run(["smartctl", "--scan"])
+    devices = []
+    for line in stdout.splitlines():
+        parts = line.split()
+        if parts:
+            devices.append(parts[0])
+    return devices
+
+
+def parse_ata(info: DriveInfo, stdout: str) -> None:
+    """Extract fields from ATA/SATA smartctl output."""
+    for line in stdout.splitlines():
+        ll = line.lower()
+
+        if line.startswith("Device Model:") or line.startswith("Model Family:") and info.model == "Unknown":
+            val = line.split(":", 1)[1].strip()
+            if val and info.model == "Unknown":
+                info.model = val
+
+        if line.startswith("Device Model:"):
+            info.model = line.split(":", 1)[1].strip()
+
+        if line.startswith("Serial Number:"):
+            info.serial = line.split(":", 1)[1].strip()
+
+        if line.startswith("User Capacity:"):
+            m = re.search(r"\[(.+?)\]", line)
+            if m:
+                info.capacity = m.group(1)
+
+        if "solid state" in ll or "ssd" in ll or line.startswith("Rotation Rate:") and "solid" in ll:
+            info.drive_type = "SSD"
+
+        if line.startswith("Rotation Rate:"):
+            val = line.split(":", 1)[1].strip().lower()
+            if "solid" in val:
+                info.drive_type = "SSD"
+            elif re.search(r"\d+\s*rpm", val):
+                info.drive_type = "HDD"
+
+        if line.startswith("SMART overall-health self-assessment"):
+            info.health = "PASSED" if "PASSED" in line else "FAILED"
+
+        m = re.match(r"\s*\d+\s+Temperature_Celsius\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        if m:
+            info.temp_c = int(m.group(1))
+
+        m = re.match(r"\s*\d+\s+Power_On_Hours\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        if m:
+            info.power_on_hours = int(m.group(1))
+
+        m = re.match(r"\s*\d+\s+Reallocated_Sector_Ct\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        if m:
+            info.reallocated_sectors = int(m.group(1))
+
+        m = re.match(r"\s*\d+\s+Current_Pending_Sector\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        if m:
+            info.pending_sectors = int(m.group(1))
+
+        m = re.match(r"\s*\d+\s+Offline_Uncorrectable\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        if m:
+            info.uncorrectable = int(m.group(1))
+
+        # Airflow or alternate temp attribute
+        m = re.match(r"\s*\d+\s+Airflow_Temperature_Cel\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        if m and info.temp_c is None:
+            info.temp_c = int(m.group(1))
+
+
+def parse_nvme(info: DriveInfo, stdout: str) -> None:
+    """Extract fields from NVMe smartctl output."""
+    info.drive_type = "NVMe"
+    for line in stdout.splitlines():
+        if line.startswith("Model Number:"):
+            info.model = line.split(":", 1)[1].strip()
+        if line.startswith("Serial Number:"):
+            info.serial = line.split(":", 1)[1].strip()
+        if line.startswith("Total NVM Capacity:"):
+            m = re.search(r"\[(.+?)\]", line)
+            if m:
+                info.capacity = m.group(1)
+        if line.startswith("SMART overall-health self-assessment"):
+            info.health = "PASSED" if "PASSED" in line else "FAILED"
+        if line.startswith("Temperature:"):
+            m = re.search(r"(\d+)\s+Celsius", line)
+            if m:
+                info.temp_c = int(m.group(1))
+        if line.startswith("Power On Hours:"):
+            m = re.search(r"([\d,]+)", line)
+            if m:
+                info.power_on_hours = int(m.group(1).replace(",", ""))
+        if line.startswith("Media and Data Integrity Errors:"):
+            m = re.search(r"(\d+)", line)
+            if m:
+                info.media_errors = int(m.group(1))
+        if line.startswith("Percentage Used:"):
+            m = re.search(r"(\d+)", line)
+            if m:
+                info.percent_used = int(m.group(1))
+
+
+def query_drive(device: str) -> DriveInfo:
+    info = DriveInfo(device=device)
+
+    rc, stdout, stderr = run(["smartctl", "-i", "-H", "-A", device])
+
+    if rc == -1:
+        info.error = "smartctl not found"
+        return info
+
+    # Permission denied or no SMART support
+    if rc & 1:  # bit 0: command line parse error
+        info.error = stderr.strip().splitlines()[0] if stderr.strip() else "Error"
+        return info
+
+    # Detect protocol
+    is_nvme = "NVMe" in stdout or "--device=nvme" in stderr
+
+    if is_nvme:
+        parse_nvme(info, stdout)
+    else:
+        parse_ata(info, stdout)
+
+    return info
+
+
+def health_color(health: str) -> str:
+    if health == "PASSED":
+        return f"{GREEN}{health}{RESET}"
+    if health == "FAILED":
+        return f"{RED}{BOLD}{health}{RESET}"
+    return f"{YELLOW}{health}{RESET}"
+
+
+def temp_color(temp: Optional[int]) -> str:
+    if temp is None:
+        return f"{DIM}N/A{RESET}"
+    if temp >= 60:
+        return f"{RED}{temp}°C{RESET}"
+    if temp >= 45:
+        return f"{YELLOW}{temp}°C{RESET}"
+    return f"{GREEN}{temp}°C{RESET}"
+
+
+def hours_fmt(hours: Optional[int]) -> str:
+    if hours is None:
+        return "N/A"
+    days = hours // 24
+    if days >= 365:
+        return f"{days // 365}y {(days % 365) // 30}mo"
+    if days >= 30:
+        return f"{days // 30}mo {days % 30}d"
+    return f"{days}d {hours % 24}h"
+
+
+def type_color(drive_type: str) -> str:
+    colors = {"HDD": CYAN, "SSD": WHITE, "NVMe": BOLD}
+    c = colors.get(drive_type, "")
+    return f"{c}{drive_type}{RESET}"
+
+
+def format_row(info: DriveInfo, col_widths: dict) -> str:
+    dev   = f"{BOLD}{info.device:<{col_widths['device']}}{RESET}"
+    dtype = f"{type_color(info.drive_type):<{col_widths['type'] + 10}}"  # +10 for escape codes
+    model  = f"{info.model:<{col_widths['model']}}"
+    serial = f"{info.serial:<{col_widths['serial']}}"
+    cap   = f"{info.capacity:<{col_widths['capacity']}}"
+    health = health_color(info.health)
+    # Pad health accounting for escape codes (health word is at most 7 chars)
+    health_pad = col_widths['health'] - len(info.health)
+    health = health + " " * health_pad
+
+    temp  = temp_color(info.temp_c)
+    temp_raw = f"{info.temp_c}°C" if info.temp_c is not None else "N/A"
+    temp_pad = col_widths['temp'] - len(temp_raw)
+    temp = temp + " " * temp_pad
+
+    poh   = f"{hours_fmt(info.power_on_hours):<{col_widths['poh']}}"
+
+    # Extra fields column
+    extras = []
+    if info.reallocated_sectors is not None:
+        color = RED if info.reallocated_sectors > 0 else DIM
+        extras.append(f"Realloc:{color}{info.reallocated_sectors}{RESET}")
+    if info.pending_sectors is not None:
+        color = RED if info.pending_sectors > 0 else DIM
+        extras.append(f"Pending:{color}{info.pending_sectors}{RESET}")
+    if info.uncorrectable is not None:
+        color = RED if info.uncorrectable > 0 else DIM
+        extras.append(f"Uncorr:{color}{info.uncorrectable}{RESET}")
+    if info.media_errors is not None:
+        color = RED if info.media_errors > 0 else DIM
+        extras.append(f"MediaErr:{color}{info.media_errors}{RESET}")
+    if info.percent_used is not None:
+        color = RED if info.percent_used >= 90 else (YELLOW if info.percent_used >= 70 else DIM)
+        extras.append(f"Wear:{color}{info.percent_used}%{RESET}")
+
+    extra_str = "  ".join(extras) if extras else f"{DIM}-{RESET}"
+
+    if info.error:
+        return f"{dev}  {dtype}  {DIM}{info.error}{RESET}"
+
+    return f"{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {poh}  {extra_str}"
+
+
+def print_header(col_widths: dict) -> None:
+    sep = f"{DIM}"
+    dev   = f"{'DEVICE':<{col_widths['device']}}"
+    dtype = f"{'TYPE':<{col_widths['type']}}"
+    model  = f"{'MODEL':<{col_widths['model']}}"
+    serial = f"{'SERIAL':<{col_widths['serial']}}"
+    cap    = f"{'CAPACITY':<{col_widths['capacity']}}"
+    health = f"{'HEALTH':<{col_widths['health']}}"
+    temp   = f"{'TEMP':<{col_widths['temp']}}"
+    poh    = f"{'POWER-ON':<{col_widths['poh']}}"
+    extra  = "ATTRIBUTES"
+    print(f"{BOLD}{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {poh}  {extra}{RESET}")
+    total = (col_widths['device'] + col_widths['type'] + col_widths['model'] +
+             col_widths['serial'] + col_widths['capacity'] + col_widths['health'] +
+             col_widths['temp'] + col_widths['poh'] + len("ATTRIBUTES") + 16)
+    print(f"{DIM}{'-' * total}{RESET}")
+
+
+def compute_widths(drives: List[DriveInfo]) -> Dict[str, int]:
+    return {
+        "device":   max(6,  max(len(d.device)   for d in drives)),
+        "type":     max(4,  max(len(d.drive_type) for d in drives)),
+        "model":    max(5,  max(len(d.model)     for d in drives)),
+        "serial":   max(6,  max(len(d.serial)    for d in drives)),
+        "capacity": max(8,  max(len(d.capacity)  for d in drives)),
+        "health":   max(6,  max(len(d.health)    for d in drives)),
+        "temp":     max(4,  max(len(f"{d.temp_c}°C") if d.temp_c else 3 for d in drives)),
+        "poh":      max(8,  max(len(hours_fmt(d.power_on_hours)) for d in drives)),
+    }
+
+
+def main() -> None:
+    if not check_smartctl():
+        print(f"{RED}Error:{RESET} 'smartctl' not found. Install smartmontools:", file=sys.stderr)
+        print("  Debian/Ubuntu: sudo apt install smartmontools", file=sys.stderr)
+        print("  RHEL/Fedora:   sudo dnf install smartmontools", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"{DIM}Scanning for drives...{RESET}", flush=True)
+    devices = scan_drives()
+
+    if not devices:
+        print(f"{YELLOW}No drives found.{RESET} Try running with sudo.")
+        sys.exit(0)
+
+    print(f"{DIM}Found {len(devices)} device(s). Querying SMART data...{RESET}\n", flush=True)
+
+    drives = [query_drive(dev) for dev in devices]
+
+    widths = compute_widths(drives)
+    print_header(widths)
+    for info in drives:
+        print(format_row(info, widths))
+
+    print()
+
+    # Summary footer
+    failed = [d for d in drives if d.health == "FAILED"]
+    unknown = [d for d in drives if d.health == "UNKNOWN" and not d.error]
+    errors  = [d for d in drives if d.error]
+
+    if failed:
+        print(f"{RED}{BOLD}WARNING: {len(failed)} drive(s) report SMART FAILURE:{RESET}")
+        for d in failed:
+            print(f"  {RED}{d.device} — {d.model}{RESET}")
+    if unknown:
+        print(f"{YELLOW}Note: {len(unknown)} drive(s) returned UNKNOWN health status.{RESET}")
+    if errors:
+        print(f"{YELLOW}Note: {len(errors)} device(s) could not be queried (try running with sudo).{RESET}")
+    if not failed and not unknown and not errors:
+        print(f"{GREEN}All {len(drives)} drive(s) report SMART health: PASSED{RESET}")
+
+
+if __name__ == "__main__":
+    main()
