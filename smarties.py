@@ -255,7 +255,7 @@ def parse_sas(info: DriveInfo, stdout: str) -> None:
         info.uncorrectable = total_uncorrected
 
 
-def query_drive(display_name: str, cmd_args: List[str]) -> DriveInfo:
+def query_drive(display_name: str, cmd_args: List[str]) -> Optional[DriveInfo]:
     info = DriveInfo(device=display_name)
 
     rc, stdout, stderr = run(["smartctl", "-i", "-H", "-A"] + cmd_args)
@@ -263,6 +263,14 @@ def query_drive(display_name: str, cmd_args: List[str]) -> DriveInfo:
     if rc == -1:
         info.error = "smartctl not found"
         return info
+
+    # Silently skip devices that smartctl cannot open (e.g. a raw HBA path
+    # that requires "-d megaraid,N" but was listed without it, or a phantom
+    # /dev/bus/0 entry whose slot is already claimed by a megaraid entry).
+    # The failure line looks like:
+    #   "Smartctl open device: /dev/sda failed: DELL or MegaRaid controller ..."
+    if "Smartctl open device:" in stdout and " failed:" in stdout:
+        return None
 
     # Permission denied or no SMART support
     if rc & 1:  # bit 0: command line parse error
@@ -431,7 +439,7 @@ def main() -> None:
     if not quiet:
         print(f"{DIM}Found {len(devices)} device(s). Querying SMART data...{RESET}\n", flush=True)
 
-    drives = [query_drive(name, args) for name, args in devices]
+    drives = [d for d in (query_drive(name, args) for name, args in devices) if d is not None]
 
     widths = compute_widths(drives)
     if not quiet:
