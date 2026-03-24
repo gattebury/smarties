@@ -156,8 +156,9 @@ def parse_ata(info: DriveInfo, stdout: str) -> None:
             info.uncorrectable = int(m.group(1))
 
         # SSD wear / life attributes
-        # Percent_Life_Remaining: RAW_VALUE equals the life-remaining percentage directly.
-        m = re.match(_ATTR.format(name="Percent_Life_Remaining", raw=r"(\d+)"), line)
+        # Percent_Life_Remaining / SSD_Life_Left: RAW_VALUE is the life-remaining % directly.
+        m = (re.match(_ATTR.format(name="Percent_Life_Remaining", raw=r"(\d+)"), line) or
+             re.match(_ATTR.format(name="SSD_Life_Left",           raw=r"(\d+)"), line))
         if m:
             info.ssd_life_remaining = int(m.group(1))
 
