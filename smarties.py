@@ -60,15 +60,28 @@ def check_smartctl() -> bool:
     return rc == 0
 
 
-def scan_drives() -> List[str]:
-    """Return device paths via `smartctl --scan`."""
+def scan_drives() -> List[Tuple[str, List[str]]]:
+    """Return (display_name, smartctl_args) pairs via smartctl --scan.
+
+    For regular drives:  ("/dev/sda",        ["/dev/sda"])
+    For megaraid drives: ("/dev/bus/0 [megaraid,2]", ["/dev/bus/0", "-d", "megaraid,2"])
+    """
     rc, stdout, _ = run(["smartctl", "--scan"])
-    devices = []
+    drives = []
     for line in stdout.splitlines():
-        parts = line.split()
-        if parts:
-            devices.append(parts[0])
-    return devices
+        tokens = line.split("#")[0].split()  # strip inline comment
+        if not tokens:
+            continue
+        device = tokens[0]
+        # Detect "-d megaraid,N" flag emitted by --scan
+        if len(tokens) >= 3 and tokens[1] == "-d" and tokens[2].startswith("megaraid,"):
+            display = "{} [{}]".format(device, tokens[2])
+            cmd_args = [device, "-d", tokens[2]]
+        else:
+            display = device
+            cmd_args = [device]
+        drives.append((display, cmd_args))
+    return drives
 
 
 def parse_ata(info: DriveInfo, stdout: str) -> None:
@@ -242,10 +255,10 @@ def parse_sas(info: DriveInfo, stdout: str) -> None:
         info.uncorrectable = total_uncorrected
 
 
-def query_drive(device: str) -> DriveInfo:
-    info = DriveInfo(device=device)
+def query_drive(display_name: str, cmd_args: List[str]) -> DriveInfo:
+    info = DriveInfo(device=display_name)
 
-    rc, stdout, stderr = run(["smartctl", "-i", "-H", "-A", device])
+    rc, stdout, stderr = run(["smartctl", "-i", "-H", "-A"] + cmd_args)
 
     if rc == -1:
         info.error = "smartctl not found"
@@ -418,7 +431,7 @@ def main() -> None:
     if not quiet:
         print(f"{DIM}Found {len(devices)} device(s). Querying SMART data...{RESET}\n", flush=True)
 
-    drives = [query_drive(dev) for dev in devices]
+    drives = [query_drive(name, args) for name, args in devices]
 
     widths = compute_widths(drives)
     if not quiet:
