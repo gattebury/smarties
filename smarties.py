@@ -105,35 +105,40 @@ def parse_ata(info: DriveInfo, stdout: str) -> None:
         if line.startswith("SMART overall-health self-assessment"):
             info.health = "PASSED" if "PASSED" in line else "FAILED"
 
-        m = re.match(r"\s*\d+\s+Temperature_Celsius\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        # SMART attribute table columns:
+        # ID  NAME  FLAG  VALUE  WORST  THRESH  TYPE  UPDATED  WHEN_FAILED  RAW_VALUE
+        # The WHEN_FAILED column ("-" when no failure) must be consumed before RAW_VALUE.
+        _ATTR = r"\s*\d+\s+{name}\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+\S+\s+{raw}"
+
+        m = re.match(_ATTR.format(name="Temperature_Celsius", raw=r"(\d+)"), line)
         if m:
             info.temp_c = int(m.group(1))
 
         if info.temp_c is None:
-            m = re.match(r"\s*\d+\s+Temperature_Internal\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+            m = re.match(_ATTR.format(name="Temperature_Internal", raw=r"(\d+)"), line)
             if m:
                 info.temp_c = int(m.group(1))
 
-        # Raw value may be plain digits, comma-grouped (e.g. 58,332), or
-        # time-formatted (e.g. 2384h+30m+01.235s); capture leading digits only.
-        m = re.match(r"\s*\d+\s+Power_On_Hours\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+([\d,]+)", line)
+        # Raw value may be plain digits, comma-grouped (58,332), or
+        # time-formatted (2384h+30m+01.235s); capture leading digit run only.
+        m = re.match(_ATTR.format(name="Power_On_Hours", raw=r"([\d,]+)"), line)
         if m:
             info.power_on_hours = int(m.group(1).replace(",", ""))
 
-        m = re.match(r"\s*\d+\s+Reallocated_Sector_Ct\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        m = re.match(_ATTR.format(name="Reallocated_Sector_Ct", raw=r"(\d+)"), line)
         if m:
             info.reallocated_sectors = int(m.group(1))
 
-        m = re.match(r"\s*\d+\s+Current_Pending_Sector\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        m = re.match(_ATTR.format(name="Current_Pending_Sector", raw=r"(\d+)"), line)
         if m:
             info.pending_sectors = int(m.group(1))
 
-        m = re.match(r"\s*\d+\s+Offline_Uncorrectable\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        m = re.match(_ATTR.format(name="Offline_Uncorrectable", raw=r"(\d+)"), line)
         if m:
             info.uncorrectable = int(m.group(1))
 
         # Airflow temp — last-resort fallback
-        m = re.match(r"\s*\d+\s+Airflow_Temperature_Cel\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        m = re.match(_ATTR.format(name="Airflow_Temperature_Cel", raw=r"(\d+)"), line)
         if m and info.temp_c is None:
             info.temp_c = int(m.group(1))
 
