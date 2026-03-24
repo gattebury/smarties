@@ -109,9 +109,16 @@ def parse_ata(info: DriveInfo, stdout: str) -> None:
         if m:
             info.temp_c = int(m.group(1))
 
-        m = re.match(r"\s*\d+\s+Power_On_Hours\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+        if info.temp_c is None:
+            m = re.match(r"\s*\d+\s+Temperature_Internal\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
+            if m:
+                info.temp_c = int(m.group(1))
+
+        # Raw value may be plain digits, comma-grouped (e.g. 58,332), or
+        # time-formatted (e.g. 2384h+30m+01.235s); capture leading digits only.
+        m = re.match(r"\s*\d+\s+Power_On_Hours\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+([\d,]+)", line)
         if m:
-            info.power_on_hours = int(m.group(1))
+            info.power_on_hours = int(m.group(1).replace(",", ""))
 
         m = re.match(r"\s*\d+\s+Reallocated_Sector_Ct\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
         if m:
@@ -125,7 +132,7 @@ def parse_ata(info: DriveInfo, stdout: str) -> None:
         if m:
             info.uncorrectable = int(m.group(1))
 
-        # Airflow or alternate temp attribute
+        # Airflow temp — last-resort fallback
         m = re.match(r"\s*\d+\s+Airflow_Temperature_Cel\s+\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)", line)
         if m and info.temp_c is None:
             info.temp_c = int(m.group(1))
