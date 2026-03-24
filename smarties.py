@@ -338,30 +338,30 @@ def hours_fmt(hours: Optional[int]) -> str:
     return f"{days}d {hours % 24}h"
 
 
-def wear_pct(info: DriveInfo) -> Optional[int]:
-    """Return a unified wear percentage (0 = new, 100 = fully worn) or None.
+def life_pct(info: DriveInfo) -> Optional[int]:
+    """Return a unified life remaining percentage (100 = new, 0 = fully worn) or None.
 
     Source priority:
-      1. percent_used       (NVMe)  — already a wear %; use directly.
-      2. ssd_life_remaining (ATA)   — life remaining; wear = 100 - value.
+      1. percent_used       (NVMe)  — wear %; invert to life: 100 - value.
+      2. ssd_life_remaining (ATA)   — already life remaining; use directly.
       3. media_wearout      (ATA)   — normalized 0-100 where 100 = new;
-                                      wear = 100 - value.
+                                      use directly as life remaining.
     """
     if info.percent_used is not None:
-        return info.percent_used
+        return 100 - info.percent_used
     if info.ssd_life_remaining is not None:
-        return 100 - info.ssd_life_remaining
+        return info.ssd_life_remaining
     if info.media_wearout is not None:
-        return 100 - info.media_wearout
+        return info.media_wearout
     return None
 
 
-def wear_color(pct: Optional[int]) -> str:
+def life_color(pct: Optional[int]) -> str:
     if pct is None:
         return f"{DIM}N/A{RESET}"
-    if pct >= 90:
+    if pct <= 10:
         return f"{RED}{pct}%{RESET}"
-    if pct >= 70:
+    if pct <= 30:
         return f"{YELLOW}{pct}%{RESET}"
     return f"{DIM}{pct}%{RESET}"
 
@@ -388,11 +388,11 @@ def format_row(info: DriveInfo, col_widths: dict) -> str:
     temp_pad = col_widths['temp'] - len(temp_raw)
     temp = temp + " " * temp_pad
 
-    wp = wear_pct(info)
-    wear = wear_color(wp)
-    wear_raw = f"{wp}%" if wp is not None else "N/A"
-    wear_pad = col_widths['wear'] - len(wear_raw)
-    wear = wear + " " * wear_pad
+    lp = life_pct(info)
+    life = life_color(lp)
+    life_raw = f"{lp}%" if lp is not None else "N/A"
+    life_pad = col_widths['life'] - len(life_raw)
+    life = life + " " * life_pad
 
     poh   = f"{hours_fmt(info.power_on_hours):<{col_widths['poh']}}"
 
@@ -419,7 +419,7 @@ def format_row(info: DriveInfo, col_widths: dict) -> str:
     if info.error:
         return f"{dev}  {dtype}  {DIM}{info.error}{RESET}"
 
-    return f"{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {wear}  {poh}  {extra_str}"
+    return f"{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {life}  {poh}  {extra_str}"
 
 
 def print_header(col_widths: dict) -> None:
@@ -431,13 +431,13 @@ def print_header(col_widths: dict) -> None:
     cap    = f"{'CAPACITY':<{col_widths['capacity']}}"
     health = f"{'HEALTH':<{col_widths['health']}}"
     temp   = f"{'TEMP':<{col_widths['temp']}}"
-    wear   = f"{'WEAR':<{col_widths['wear']}}"
+    life   = f"{'LIFE':<{col_widths['life']}}"
     poh    = f"{'POWER-ON':<{col_widths['poh']}}"
     extra  = "ATTRIBUTES"
-    print(f"{BOLD}{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {wear}  {poh}  {extra}{RESET}")
+    print(f"{BOLD}{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {life}  {poh}  {extra}{RESET}")
     total = (col_widths['device'] + col_widths['type'] + col_widths['model'] +
              col_widths['serial'] + col_widths['capacity'] + col_widths['health'] +
-             col_widths['temp'] + col_widths['wear'] + col_widths['poh'] +
+             col_widths['temp'] + col_widths['life'] + col_widths['poh'] +
              len("ATTRIBUTES") + 18)
     print(f"{DIM}{'-' * total}{RESET}")
 
@@ -451,7 +451,7 @@ def compute_widths(drives: List[DriveInfo]) -> Dict[str, int]:
         "capacity": max(8,  max(len(d.capacity)  for d in drives)),
         "health":   max(6,  max(len(d.health)    for d in drives)),
         "temp":     max(4,  max(len(f"{d.temp_c}°C") if d.temp_c else 3 for d in drives)),
-        "wear":     max(4,  max(len(f"{wear_pct(d)}%") if wear_pct(d) is not None else 3 for d in drives)),
+        "life":     max(4,  max(len(f"{life_pct(d)}%") if life_pct(d) is not None else 3 for d in drives)),
         "poh":      max(8,  max(len(hours_fmt(d.power_on_hours)) for d in drives)),
     }
 
