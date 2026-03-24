@@ -374,7 +374,7 @@ def type_color(drive_type: str) -> str:
 
 def format_row(info: DriveInfo, col_widths: dict) -> str:
     dev   = f"{BOLD}{info.device:<{col_widths['device']}}{RESET}"
-    dtype = f"{type_color(info.drive_type):<{col_widths['type'] + 10}}"  # +10 for escape codes
+    dtype = type_color(info.drive_type) + " " * (col_widths['type'] - len(info.drive_type))
     model  = f"{info.model:<{col_widths['model']}}"
     serial = f"{info.serial:<{col_widths['serial']}}"
     cap   = f"{info.capacity:<{col_widths['capacity']}}"
