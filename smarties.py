@@ -9,7 +9,6 @@ import argparse
 import re
 import subprocess
 import sys
-from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 
@@ -23,25 +22,26 @@ WHITE   = "\033[37m"
 DIM     = "\033[2m"
 
 
-@dataclass
-class DriveInfo:
-    device: str
-    drive_type: str = "Unknown"   # HDD / SSD / NVMe
-    model: str = "Unknown"
-    serial: str = "N/A"
-    capacity: str = "N/A"
-    health: str = "UNKNOWN"
-    temp_c: Optional[int] = None
-    power_on_hours: Optional[int] = None
-    reallocated_sectors: Optional[int] = None  # ATA only
-    pending_sectors: Optional[int] = None       # ATA only
-    uncorrectable: Optional[int] = None         # ATA/SAS
-    media_errors: Optional[int] = None          # NVMe only
-    percent_used: Optional[int] = None          # NVMe wear
-    grown_defects: Optional[int] = None         # SAS only
-    ssd_life_remaining: Optional[int] = None    # ATA SSD: Percent_Life_Remaining (raw value = %)
-    media_wearout: Optional[int] = None         # ATA SSD: Media_Wearout_Indicator (normalized 0-100)
-    error: Optional[str] = None
+class DriveInfo(object):
+    def __init__(self, device):
+        # type: (str) -> None
+        self.device = device
+        self.drive_type = "Unknown"   # HDD / SSD / NVMe / SAS
+        self.model = "Unknown"
+        self.serial = "N/A"
+        self.capacity = "N/A"
+        self.health = "UNKNOWN"
+        self.temp_c = None              # type: Optional[int]
+        self.power_on_hours = None      # type: Optional[int]
+        self.reallocated_sectors = None # type: Optional[int]  ATA only
+        self.pending_sectors = None     # type: Optional[int]  ATA only
+        self.uncorrectable = None       # type: Optional[int]  ATA/SAS
+        self.media_errors = None        # type: Optional[int]  NVMe only
+        self.percent_used = None        # type: Optional[int]  NVMe wear
+        self.grown_defects = None       # type: Optional[int]  SAS only
+        self.ssd_life_remaining = None  # type: Optional[int]  Percent_Life_Remaining / SSD_Life_Left
+        self.media_wearout = None       # type: Optional[int]  Media_Wearout_Indicator (normalized 0-100)
+        self.error = None               # type: Optional[str]
 
 
 def run(cmd: List[str]) -> Tuple[int, str, str]:
