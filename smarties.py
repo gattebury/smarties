@@ -338,6 +338,34 @@ def hours_fmt(hours: Optional[int]) -> str:
     return f"{days}d {hours % 24}h"
 
 
+def wear_pct(info: DriveInfo) -> Optional[int]:
+    """Return a unified wear percentage (0 = new, 100 = fully worn) or None.
+
+    Source priority:
+      1. percent_used       (NVMe)  — already a wear %; use directly.
+      2. ssd_life_remaining (ATA)   — life remaining; wear = 100 - value.
+      3. media_wearout      (ATA)   — normalized 0-100 where 100 = new;
+                                      wear = 100 - value.
+    """
+    if info.percent_used is not None:
+        return info.percent_used
+    if info.ssd_life_remaining is not None:
+        return 100 - info.ssd_life_remaining
+    if info.media_wearout is not None:
+        return 100 - info.media_wearout
+    return None
+
+
+def wear_color(pct: Optional[int]) -> str:
+    if pct is None:
+        return f"{DIM}N/A{RESET}"
+    if pct >= 90:
+        return f"{RED}{pct}%{RESET}"
+    if pct >= 70:
+        return f"{YELLOW}{pct}%{RESET}"
+    return f"{DIM}{pct}%{RESET}"
+
+
 def type_color(drive_type: str) -> str:
     colors = {"HDD": CYAN, "SSD": WHITE, "NVMe": BOLD, "SAS": CYAN, "SAS SSD": WHITE}
     c = colors.get(drive_type, "")
@@ -360,6 +388,12 @@ def format_row(info: DriveInfo, col_widths: dict) -> str:
     temp_pad = col_widths['temp'] - len(temp_raw)
     temp = temp + " " * temp_pad
 
+    wp = wear_pct(info)
+    wear = wear_color(wp)
+    wear_raw = f"{wp}%" if wp is not None else "N/A"
+    wear_pad = col_widths['wear'] - len(wear_raw)
+    wear = wear + " " * wear_pad
+
     poh   = f"{hours_fmt(info.power_on_hours):<{col_widths['poh']}}"
 
     # Extra fields column
@@ -376,16 +410,6 @@ def format_row(info: DriveInfo, col_widths: dict) -> str:
     if info.media_errors is not None:
         color = RED if info.media_errors > 0 else DIM
         extras.append(f"MediaErr:{color}{info.media_errors}{RESET}")
-    if info.percent_used is not None:
-        color = RED if info.percent_used >= 90 else (YELLOW if info.percent_used >= 70 else DIM)
-        extras.append(f"Wear:{color}{info.percent_used}%{RESET}")
-    if info.ssd_life_remaining is not None:
-        color = RED if info.ssd_life_remaining <= 10 else (YELLOW if info.ssd_life_remaining <= 30 else DIM)
-        extras.append(f"Life:{color}{info.ssd_life_remaining}%{RESET}")
-    if info.media_wearout is not None:
-        # Normalized value: 100 = new, 0 = fully worn
-        color = RED if info.media_wearout <= 10 else (YELLOW if info.media_wearout <= 30 else DIM)
-        extras.append(f"Wearout:{color}{info.media_wearout}{RESET}")
     if info.grown_defects is not None:
         color = RED if info.grown_defects > 0 else DIM
         extras.append(f"Grown:{color}{info.grown_defects}{RESET}")
@@ -395,7 +419,7 @@ def format_row(info: DriveInfo, col_widths: dict) -> str:
     if info.error:
         return f"{dev}  {dtype}  {DIM}{info.error}{RESET}"
 
-    return f"{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {poh}  {extra_str}"
+    return f"{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {wear}  {poh}  {extra_str}"
 
 
 def print_header(col_widths: dict) -> None:
@@ -407,12 +431,14 @@ def print_header(col_widths: dict) -> None:
     cap    = f"{'CAPACITY':<{col_widths['capacity']}}"
     health = f"{'HEALTH':<{col_widths['health']}}"
     temp   = f"{'TEMP':<{col_widths['temp']}}"
+    wear   = f"{'WEAR':<{col_widths['wear']}}"
     poh    = f"{'POWER-ON':<{col_widths['poh']}}"
     extra  = "ATTRIBUTES"
-    print(f"{BOLD}{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {poh}  {extra}{RESET}")
+    print(f"{BOLD}{dev}  {dtype}  {model}  {serial}  {cap}  {health}  {temp}  {wear}  {poh}  {extra}{RESET}")
     total = (col_widths['device'] + col_widths['type'] + col_widths['model'] +
              col_widths['serial'] + col_widths['capacity'] + col_widths['health'] +
-             col_widths['temp'] + col_widths['poh'] + len("ATTRIBUTES") + 16)
+             col_widths['temp'] + col_widths['wear'] + col_widths['poh'] +
+             len("ATTRIBUTES") + 18)
     print(f"{DIM}{'-' * total}{RESET}")
 
 
@@ -425,6 +451,7 @@ def compute_widths(drives: List[DriveInfo]) -> Dict[str, int]:
         "capacity": max(8,  max(len(d.capacity)  for d in drives)),
         "health":   max(6,  max(len(d.health)    for d in drives)),
         "temp":     max(4,  max(len(f"{d.temp_c}°C") if d.temp_c else 3 for d in drives)),
+        "wear":     max(4,  max(len(f"{wear_pct(d)}%") if wear_pct(d) is not None else 3 for d in drives)),
         "poh":      max(8,  max(len(hours_fmt(d.power_on_hours)) for d in drives)),
     }
 
