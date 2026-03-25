@@ -162,10 +162,12 @@ def parse_ata(info: DriveInfo, stdout: str) -> None:
         if m:
             info.ssd_life_remaining = int(m.group(1))
 
-        # Media_Wearout_Indicator: RAW_VALUE is a large opaque counter; the normalized
-        # VALUE column (0-100, starts at 100 on a new drive) is the useful metric.
-        m = re.match(_ATTR_VAL.format(name="Media_Wearout_Indicator"), line)
-        if m:
+        # Media_Wearout_Indicator / Wear_Leveling_Count: RAW_VALUE is a large opaque
+        # counter; the normalized VALUE column (0-100, 100 = new drive) is the useful
+        # metric.  Media_Wearout_Indicator wins if both attributes appear on one drive.
+        m = (re.match(_ATTR_VAL.format(name="Media_Wearout_Indicator"), line) or
+             re.match(_ATTR_VAL.format(name="Wear_Leveling_Count"),     line))
+        if m and info.media_wearout is None:
             info.media_wearout = int(m.group(1))
 
         # Airflow temp — last-resort fallback
