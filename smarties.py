@@ -254,6 +254,12 @@ def parse_sas(info: DriveInfo, stdout: str) -> None:
             if m:
                 info.grown_defects = int(m.group(1))
 
+        # Dell/OEM NVMe drives attached via SAS HBA report endurance this way.
+        if line.startswith("Percentage used endurance indicator:"):
+            m = re.search(r"(\d+)", line)
+            if m:
+                info.percent_used = int(m.group(1))
+
         # Error counter table: last column is total uncorrected errors
         # e.g. "read:   0   1616   0   1616   28453418   1055548.159   3"
         m = re.match(
@@ -268,6 +274,12 @@ def parse_sas(info: DriveInfo, stdout: str) -> None:
         info.model = "{} {}".format(vendor, product)
     elif product:
         info.model = product
+
+    # Dell/OEM NVMe drives surfaced through a SAS HBA identify themselves with
+    # "Vendor: NVMe".  Rotation rate is already "Solid State Device" so
+    # drive_type was set to "SAS SSD"; correct it to "NVMe".
+    if vendor.upper() == "NVME":
+        info.drive_type = "NVMe"
 
     if found_error_table:
         info.uncorrectable = total_uncorrected
@@ -296,7 +308,9 @@ def query_drive(display_name: str, cmd_args: List[str]) -> Optional[DriveInfo]:
         return info
 
     # Detect protocol — NVMe, SAS/SCSI, or ATA
-    is_nvme = "NVMe" in stdout or "--device=nvme" in stderr
+    # "Model Number:" and "NVMe Version:" only appear in true NVMe output.
+    # Avoid matching "Vendor: NVMe" which Dell/OEM SAS-attached NVMe drives emit.
+    is_nvme = "Model Number:" in stdout or "NVMe Version:" in stdout
     # SAS uses "SMART Health Status:" while ATA uses "SMART overall-health"
     is_sas = "SMART Health Status:" in stdout
 
