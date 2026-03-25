@@ -162,6 +162,13 @@ def parse_ata(info: DriveInfo, stdout: str) -> None:
         if m:
             info.ssd_life_remaining = int(m.group(1))
 
+        # Percent_Lifetime_Remain: RAW_VALUE is an opaque internal counter (not a %);
+        # the normalized VALUE column (0-100, 100 = new drive) is the useful metric.
+        if info.ssd_life_remaining is None:
+            m = re.match(_ATTR_VAL.format(name="Percent_Lifetime_Remain"), line)
+            if m:
+                info.ssd_life_remaining = int(m.group(1))
+
         # Media_Wearout_Indicator / Wear_Leveling_Count: RAW_VALUE is a large opaque
         # counter; the normalized VALUE column (0-100, 100 = new drive) is the useful
         # metric.  Media_Wearout_Indicator wins if both attributes appear on one drive.
